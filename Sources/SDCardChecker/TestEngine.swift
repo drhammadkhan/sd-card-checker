@@ -181,7 +181,7 @@ final class TestEngine {
     }
 
     private func randomIO(path: String, fileSize: Int64, write: Bool, seconds: Double, weight: Int64) throws -> Double {
-        let fd = open(path, write ? O_WRONLY : O_RDONLY)
+        let fd = open(path, (write ? O_WRONLY : O_RDONLY) | O_NOFOLLOW)
         guard fd >= 0 else { advance(weight, measured: false); return 0 }
         defer { close(fd) }
         _ = fcntl(fd, F_NOCACHE, 1)
@@ -561,7 +561,7 @@ final class TestEngine {
     }
 
     private func writePattern(path: String, size: Int64, globalBase: Int64) throws -> (Int64, Stop?) {
-        let fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0o644)
+        let fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0o644)
         if fd < 0 {
             let e = errno
             return (0, e == ENOSPC ? .diskFull : .ioError("Couldn't create a test file: \(posixMessage(e))"))
@@ -669,6 +669,15 @@ final class TestEngine {
             let e = errno
             let hint = (e == EROFS || e == EACCES || e == EPERM) ? " The card may be write-protected, or the app needs permission to access removable volumes." : ""
             throw EngineError.setup("Couldn't write to the card: \(posixMessage(e)).\(hint)")
+        }
+        // The card is untrusted media: refuse a test folder that is a symlink, or that
+        // resolves to a different device, so test data can never land on another disk.
+        var dirStat = stat()
+        var rootStat = stat()
+        guard lstat(testDir, &dirStat) == 0, stat(volumePath, &rootStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR, dirStat.st_dev == rootStat.st_dev
+        else {
+            throw EngineError.setup("The \(Self.testFolderName) item on this card was a link to somewhere else, not a normal folder, so nothing was written. The link has been removed from the card. Run the test again.")
         }
     }
 
